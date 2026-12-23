@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>infergate chat</title>
+<style>
+  :root { color-scheme: light dark; --b:#8884; --acc:#3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:flex; font:15px/1.5 system-ui,sans-serif; }
+  aside { width:260px; border-right:1px solid var(--b); display:flex; flex-direction:column; }
+  aside .top { padding:10px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid var(--b); }
+  #list { overflow:auto; flex:1; }
+  .item { padding:8px 12px; cursor:pointer; display:flex; justify-content:space-between; gap:6px; }
+  .item:hover, .item.on { background:#8882; }
+  .item span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .item button { visibility:hidden; }
+  .item:hover button { visibility:visible; }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  header { padding:8px 14px; border-bottom:1px solid var(--b); display:flex; gap:12px; align-items:center; }
+  header .sp { flex:1; }
+  .badge { padding:2px 8px; border-radius:99px; font-size:12px; background:#7c3aed; color:#fff; }
+  #msgs { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .m { max-width:780px; padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; }
+  .user { align-self:flex-end; background:var(--acc); color:#fff; }
+  .assistant { align-self:flex-start; background:#8882; }
+  .reasoning { opacity:.6; font-style:italic; font-size:13px; margin-bottom:6px; }
+  form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--b); }
+  textarea { flex:1; resize:none; padding:8px; font:inherit; }
+  button, select { font:inherit; padding:6px 12px; }
+  .inc body, body.inc header { background:#7c3aed14; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="top">
+    <button id="new">+ New chat</button>
+    <button id="newInc">🕶 New incognito chat</button>
+  </div>
+  <div id="list"></div>
+</aside>
+<main>
+  <header>
+    <select id="model"></select>
+    <span id="badge"></span>
+    <span class="sp"></span>
+    <small id="where"></small>
+  </header>
+  <div id="msgs"></div>
+  <form id="f">
+    <textarea id="in" rows="2" placeholder="Message (Enter to send, Shift+Enter for newline)"></textarea>
+    <button id="send">Send</button>
+    <button id="stop" type="button" hidden>Stop</button>
+  </form>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+// cur lives only in page memory. Incognito chats are never sent to /api/chats.
+let cur, ctl;
+
+function fresh(incognito) {
+  cur = { id: newId(), title: "New chat", model: $("model").value, messages: [], incognito };
+  render(); refreshList();
+}
+
+async function refreshList() {
+  const cs = await (await fetch("/api/chats")).json();
+  $("list").replaceChildren(...cs.map(c => {
+    const d = document.createElement("div");
+    d.className = "item" + (!cur.incognito && c.id === cur.id ? " on" : "");
+    const t = document.createElement("span"); t.textContent = c.title;
+    const x = document.createElement("button"); x.textContent = "✕"; x.title = "Delete";
+    x.onclick = async e => { e.stopPropagation(); await fetch("/api/chats/" + c.id, { method: "DELETE" });
+      if (c.id === cur.id) fresh(false); else refreshList(); };
+    d.onclick = async () => { cur = await (await fetch("/api/chats/" + c.id)).json(); cur.incognito = false;
+      if ([...$("model").options].some(o => o.value === cur.model)) $("model").value = cur.model; render(); refreshList(); };
+    d.append(t, x); return d;
+  }));
+}
+
+function bubble(m) {
+  const d = document.createElement("div"); d.className = "m " + m.role;
+  const r = document.createElement("div"); r.className = "reasoning"; r.hidden = !m.reasoning; r.textContent = m.reasoning || "";
+  const c = document.createElement("div"); c.textContent = m.content;
+  d.append(r, c); d._r = r; d._c = c; return d;
+}
+
+function render() {
+  document.body.classList.toggle("inc", !!cur.incognito);
+  $("badge").innerHTML = cur.incognito ? '<span class="badge">Incognito: nothing is saved</span>' : "";
+  $("where").textContent = cur.incognito ? "" : "saved as " + cur.id + ".json";
+  $("msgs").replaceChildren(...cur.messages.map(bubble));
+  $("msgs").scrollTop = 1e9;
+}
+
+async function save() {
+  if (cur.incognito) return;
+  const { id, title, model, messages } = cur;
+  await fetch("/api/chats/" + id, { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title, model, messages }) });
+  refreshList();
+}
+
+async function send(text) {
+  cur.model = $("model").value;
+  if (!cur.messages.length) cur.title = text.slice(0, 40);
+  cur.messages.push({ role: "user", content: text });
+  const reply = { role: "assistant", content: "", reasoning: "" };
+  cur.messages.push(reply);
+  render();
+  const el = $("msgs").lastChild;
+  $("send").hidden = true; $("stop").hidden = false;
+  ctl = new AbortController();
+  try {
+    // The whole conversation so far is sent every time: that is the "memory".
+    const history = cur.messages.slice(0, -1).map(({ role, content }) => ({ role, content }));
+    const res = await fetch("/v1/chat/completions", { method: "POST", signal: ctl.signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: cur.model, stream: true, messages: history }) });
+    if (!res.ok) throw new Error(res.status + " " + await res.text());
+    const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { done, value } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim(); if (data === "[DONE]") continue;
+        const dl = JSON.parse(data).choices?.[0]?.delta; if (!dl) continue;
+        reply.content += dl.content || "";
+        reply.reasoning += dl.reasoning || dl.reasoning_content || "";
+        el._c.textContent = reply.content; el._r.textContent = reply.reasoning; el._r.hidden = !reply.reasoning;
+        $("msgs").scrollTop = 1e9;
+      }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") { reply.content += (reply.content ? "\n\n" : "") + "⚠ " + e.message; el._c.textContent = reply.content; }
+  } finally {
+    $("send").hidden = false; $("stop").hidden = true; ctl = null;
+    if (!reply.content && !reply.reasoning) cur.messages.pop(); // nothing came back: drop the empty bubble
+    await save();
+  }
+}
+
+$("f").onsubmit = e => { e.preventDefault(); const t = $("in").value.trim(); if (!t || ctl) return; $("in").value = ""; send(t); };
+$("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("f").requestSubmit(); } };
+$("stop").onclick = () => ctl && ctl.abort();
+$("new").onclick = () => fresh(false);
+$("newInc").onclick = () => fresh(true);
+
+(async () => {
+  const ms = await (await fetch("/v1/models")).json();
+  $("model").replaceChildren(...ms.data.map(m => new Option(m.id, m.id)));
+  fresh(false);
+})();
+</script>
+</body>
+</html>
