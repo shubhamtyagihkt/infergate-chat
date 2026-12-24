@@ -40,6 +40,7 @@ type chat struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	Model     string    `json:"model"`
+	System    string    `json:"system,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Messages  []message `json:"messages"`
 }

@@ -5,6 +5,11 @@ A very light chat UI for an OpenAI-compatible gateway such as
 binary (standard library only) serves a single HTML page.
 
 - Streams replies token by token; thinking models' `reasoning` is shown dimmed.
+- **Thinking** button turns model reasoning off (sends `reasoning_effort: "none"`)
+  or back on; the **Temp** slider sets `temperature` (0–2), and **Reset** returns
+  to the model's default. Both apply to the next message and are remembered by the browser.
+- **System prompt** box: sent as the first message of every request in that chat
+  and saved with the conversation (incognito: kept only in the page's memory).
 - Remembers the conversation: every request carries the full message history.
 - Saves conversations (your input and the model's output) as JSON files.
 - **Incognito chats** are kept only in the page's memory and never written to any file.

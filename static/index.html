@@ -17,9 +17,12 @@
   .item button { visibility:hidden; }
   .item:hover button { visibility:visible; }
   main { flex:1; display:flex; flex-direction:column; min-width:0; }
-  header { padding:8px 14px; border-bottom:1px solid var(--b); display:flex; gap:12px; align-items:center; }
+  header { flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--b); display:flex; gap:12px; align-items:center; }
   header .sp { flex:1; }
   .badge { padding:2px 8px; border-radius:99px; font-size:12px; background:#7c3aed; color:#fff; }
+  #sys { padding:6px 14px; border-bottom:1px solid var(--b); font-size:13px; }
+  #sys summary { cursor:pointer; }
+  #sys textarea { width:100%; margin-top:6px; resize:vertical; }
   #msgs { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
   .m { max-width:780px; padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; }
   .user { align-self:flex-end; background:var(--acc); color:#fff; }
@@ -28,6 +31,10 @@
   form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--b); }
   textarea { flex:1; resize:none; padding:8px; font:inherit; }
   button, select { font:inherit; padding:6px 12px; }
+  #think[aria-pressed="true"] { background:var(--acc); color:#fff; border:1px solid var(--acc); border-radius:6px; }
+  .temp { display:flex; gap:6px; align-items:center; font-size:13px; }
+  .temp input[type=range] { width:120px; }
+  .temp output { min-width:3.5em; }
   .inc body, body.inc header { background:#7c3aed14; }
 </style>
 </head>
@@ -42,10 +49,20 @@
 <main>
   <header>
     <select id="model"></select>
+    <button id="think" type="button" title="Turn model thinking on or off"></button>
+    <label class="temp">Temp
+      <input id="temp" type="range" min="0" max="2" step="0.1">
+      <output id="tempVal"></output>
+    </label>
+    <button id="tempReset" type="button" title="Use the model's default temperature">Reset</button>
     <span id="badge"></span>
     <span class="sp"></span>
     <small id="where"></small>
   </header>
+  <details id="sys">
+    <summary id="sysSum">System prompt</summary>
+    <textarea id="sysIn" rows="3" placeholder="Optional instructions for the model in this chat"></textarea>
+  </details>
   <div id="msgs"></div>
   <form id="f">
     <textarea id="in" rows="2" placeholder="Message (Enter to send, Shift+Enter for newline)"></textarea>
@@ -59,9 +76,34 @@ const $ = id => document.getElementById(id);
 const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 // cur lives only in page memory. Incognito chats are never sent to /api/chats.
 let cur, ctl;
+// Generation settings. They are kept in localStorage and hold no chat content.
+// temperature null means "not sent": the model's own default applies.
+const opts = { think: true, temperature: null };
+try { Object.assign(opts, JSON.parse(localStorage.getItem("opts"))); } catch {}
+
+function showOpts() {
+  $("think").textContent = "Thinking: " + (opts.think ? "on" : "off");
+  $("think").setAttribute("aria-pressed", opts.think);
+  $("temp").value = opts.temperature ?? 1;
+  $("tempVal").textContent = opts.temperature === null ? "default" : opts.temperature.toFixed(1);
+  $("tempReset").disabled = opts.temperature === null;
+}
+
+function setOpts(change) {
+  Object.assign(opts, change);
+  localStorage.setItem("opts", JSON.stringify(opts));
+  showOpts();
+}
+
+function requestBody(model, messages) {
+  const body = { model, stream: true, messages };
+  if (!opts.think) body.reasoning_effort = "none";
+  if (opts.temperature !== null) body.temperature = opts.temperature;
+  return body;
+}
 
 function fresh(incognito) {
-  cur = { id: newId(), title: "New chat", model: $("model").value, messages: [], incognito };
+  cur = { id: newId(), title: "New chat", model: $("model").value, system: "", messages: [], incognito };
   render(); refreshList();
 }
 
@@ -87,7 +129,13 @@ function bubble(m) {
   d.append(r, c); d._r = r; d._c = c; return d;
 }
 
+function showSystemState() {
+  $("sysSum").textContent = "System prompt" + (cur.system?.trim() ? " (set)" : "");
+}
+
 function render() {
+  $("sysIn").value = cur.system || "";
+  showSystemState();
   document.body.classList.toggle("inc", !!cur.incognito);
   $("badge").innerHTML = cur.incognito ? '<span class="badge">Incognito: nothing is saved</span>' : "";
   $("where").textContent = cur.incognito ? "" : "saved as " + cur.id + ".json";
@@ -97,9 +145,9 @@ function render() {
 
 async function save() {
   if (cur.incognito) return;
-  const { id, title, model, messages } = cur;
+  const { id, title, model, system, messages } = cur;
   await fetch("/api/chats/" + id, { method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, model, messages }) });
+    body: JSON.stringify({ title, model, system, messages }) });
   refreshList();
 }
 
@@ -116,9 +164,10 @@ async function send(text) {
   try {
     // The whole conversation so far is sent every time: that is the "memory".
     const history = cur.messages.slice(0, -1).map(({ role, content }) => ({ role, content }));
+    if (cur.system?.trim()) history.unshift({ role: "system", content: cur.system });
     const res = await fetch("/v1/chat/completions", { method: "POST", signal: ctl.signal,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: cur.model, stream: true, messages: history }) });
+      body: JSON.stringify(requestBody(cur.model, history)) });
     if (!res.ok) throw new Error(res.status + " " + await res.text());
     const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
@@ -147,6 +196,13 @@ async function send(text) {
 $("f").onsubmit = e => { e.preventDefault(); const t = $("in").value.trim(); if (!t || ctl) return; $("in").value = ""; send(t); };
 $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("f").requestSubmit(); } };
 $("stop").onclick = () => ctl && ctl.abort();
+$("sysIn").oninput = e => { cur.system = e.target.value; showSystemState(); };
+// An empty chat is not saved yet; its prompt is stored with the first message.
+$("sysIn").onchange = () => { if (cur.messages.length) save(); };
+$("think").onclick = () => setOpts({ think: !opts.think });
+$("temp").oninput = e => setOpts({ temperature: Number(e.target.value) });
+$("tempReset").onclick = () => setOpts({ temperature: null });
+showOpts();
 $("new").onclick = () => fresh(false);
 $("newInc").onclick = () => fresh(true);
 
