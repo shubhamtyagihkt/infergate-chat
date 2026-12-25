@@ -1,3 +1,4 @@
 /bin/
 /history/
 .DS_Store
+dist/
