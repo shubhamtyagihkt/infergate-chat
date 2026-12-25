@@ -43,6 +43,26 @@ of the embedded page. Paths without a file extension that match no file get
 which runs the tools; the rest of `/v1/*` goes to the gateway. If the orchestrator
 is down the reply is `502` with `error.code` `orchestrator_unavailable`.
 
+## Testing
+
+```sh
+make test   # unit tests
+make slt    # service level tests
+```
+
+`slt/` is a separate module, so the private `go.versusclub.in/arena` dependency
+stays out of the main one. It builds the real binary and runs it with a real
+infergate-lite, infergate-orchestrator and Ollama; nothing is faked. It needs:
+
+- git access to the arena repo, and a running Ollama with `qwen2.5:0.5b` pulled
+- infergate-lite checked out beside this repo (or `SLT_GATEWAY_DIR`)
+- infergate-orchestrator beside this repo (or `SLT_ORCHESTRATOR_DIR`); without
+  it, or before it serves `/v1/agent/chat`, the agent turn test is skipped
+
+`SLT_OLLAMA_URL` and `SLT_OLLAMA_MODEL` override the Ollama defaults. No image
+model is used, so image generation itself is not covered. CI needs the
+`ARENA_READ_TOKEN` repository secret.
+
 ## Where history is stored
 
 One file per conversation, `0600` in a `0700` directory:
