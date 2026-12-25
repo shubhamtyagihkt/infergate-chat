@@ -14,16 +14,22 @@ import (
 // stand-in gateway.
 func newTestServer(t *testing.T, gateway http.HandlerFunc) (*httptest.Server, store) {
 	t.Helper()
-	gw := httptest.NewServer(gateway)
-	t.Cleanup(gw.Close)
-	u, err := url.Parse(gw.URL)
+	st := store{dir: t.TempDir()}
+	srv := httptest.NewServer(newHandler(st, upstream(t, gateway), upstream(t, http.NotFound)))
+	t.Cleanup(srv.Close)
+	return srv, st
+}
+
+// upstream starts a stand-in backend and returns its URL.
+func upstream(t *testing.T, h http.HandlerFunc) *url.URL {
+	t.Helper()
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	u, err := url.Parse(s.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := store{dir: t.TempDir()}
-	srv := httptest.NewServer(newHandler(st, u))
-	t.Cleanup(srv.Close)
-	return srv, st
+	return u
 }
 
 func do(t *testing.T, method, url, body string) (*http.Response, string) {

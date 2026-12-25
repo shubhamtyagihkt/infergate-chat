@@ -1,6 +1,7 @@
 // infergate-chat is a very small chat UI for an OpenAI-compatible gateway
-// such as infergate-lite. It serves one HTML page, reverse-proxies /v1/* to the
-// gateway (so the browser needs no CORS setup) and stores saved conversations
+// such as infergate-lite. It serves one HTML page, reverse-proxies /v1/agent/*
+// to the orchestrator and the rest of /v1/* to the gateway (so the browser
+// needs no CORS setup) and stores saved conversations
 // as one JSON file each in a history directory, with their generated images in
 // a directory beside it.
 //
@@ -20,6 +21,7 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:3000", "address to serve the UI on")
 	gateway := flag.String("gateway", "http://localhost:8080", "base URL of the OpenAI-compatible gateway")
+	orchestrator := flag.String("orchestrator", "http://localhost:8090", "base URL of the orchestrator serving /v1/agent/")
 	hist := flag.String("history", "", "history directory (default ~/.infergate-chat/history)")
 	flag.Parse()
 
@@ -40,6 +42,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("infergate-chat: http://%s  gateway=%s  history=%s", *listen, *gateway, dir)
-	log.Fatal(http.ListenAndServe(*listen, newHandler(st, target)))
+	agent, err := url.Parse(*orchestrator)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("infergate-chat: http://%s  gateway=%s  orchestrator=%s  history=%s", *listen, *gateway, *orchestrator, dir)
+	log.Fatal(http.ListenAndServe(*listen, newHandler(st, target, agent)))
 }
