@@ -17,7 +17,7 @@ import (
 func newAgentServer(t *testing.T, orchestrator *url.URL) *httptest.Server {
 	t.Helper()
 	gw := upstream(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "gateway") })
-	srv := httptest.NewServer(newHandler(store{dir: t.TempDir()}, gw, orchestrator))
+	srv := httptest.NewServer(newHandler(store{dir: t.TempDir()}, gw, orchestrator, embeddedPage()))
 	t.Cleanup(srv.Close)
 	return srv
 }

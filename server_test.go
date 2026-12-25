@@ -15,7 +15,7 @@ import (
 func newTestServer(t *testing.T, gateway http.HandlerFunc) (*httptest.Server, store) {
 	t.Helper()
 	st := store{dir: t.TempDir()}
-	srv := httptest.NewServer(newHandler(st, upstream(t, gateway), upstream(t, http.NotFound)))
+	srv := httptest.NewServer(newHandler(st, upstream(t, gateway), upstream(t, http.NotFound), embeddedPage()))
 	t.Cleanup(srv.Close)
 	return srv, st
 }

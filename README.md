@@ -31,7 +31,12 @@ make build
 ```
 
 Flags: `-listen` (default `127.0.0.1:3000`), `-gateway`, `-orchestrator` (default
-`http://localhost:8090`), `-history`.
+`http://localhost:8090`), `-history`, `-ui-dir`.
+
+`-ui-dir DIR` serves a built web UI, such as
+[infergate-ui](https://github.com/shubhamtyagihkt/infergate-ui)'s `dist/`, instead
+of the embedded page. Paths without a file extension that match no file get
+`index.html`, so client-side routes survive a reload.
 
 `/v1/agent/*` is proxied, unbuffered, to
 [infergate-orchestrator](https://github.com/shubhamtyagihkt/infergate-orchestrator),
