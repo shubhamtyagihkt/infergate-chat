@@ -1,7 +1,6 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,12 +11,9 @@ import (
 	"time"
 )
 
-//go:embed static
-var staticFS embed.FS
-
-// newHandler serves the page and the history API, and proxies /v1/agent/ to
+// newHandler serves page and the history API, and proxies /v1/agent/ to
 // orchestrator and the rest of /v1/ to gateway.
-func newHandler(st store, gateway, orchestrator *url.URL) http.Handler {
+func newHandler(st store, gateway, orchestrator *url.URL, page http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", noStore(newProxy(gateway)))
 	mux.Handle("/v1/agent/", noStore(newAgentProxy(orchestrator)))
@@ -71,9 +67,7 @@ func newHandler(st store, gateway, orchestrator *url.URL) http.Handler {
 	})))
 	mux.Handle("GET /api/chats/{id}/images/{name}", noStore(http.HandlerFunc(st.image)))
 	mux.Handle("PUT /api/chats/{id}/images/{name}", noStore(http.HandlerFunc(st.image)))
-	sub, _ := fs.Sub(staticFS, "static")
-	mux.Handle("/", http.FileServer(http.FS(sub)))
-
+	mux.Handle("/", page)
 	return mux
 }
 

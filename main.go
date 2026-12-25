@@ -23,6 +23,7 @@ func main() {
 	gateway := flag.String("gateway", "http://localhost:8080", "base URL of the OpenAI-compatible gateway")
 	orchestrator := flag.String("orchestrator", "http://localhost:8090", "base URL of the orchestrator serving /v1/agent/")
 	hist := flag.String("history", "", "history directory (default ~/.infergate-chat/history)")
+	uiDir := flag.String("ui-dir", "", "serve a built web UI (with its index.html) from this directory instead of the embedded page")
 	flag.Parse()
 
 	dir := *hist
@@ -46,6 +47,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	page := embeddedPage()
+	if *uiDir != "" {
+		if page, err = uiDirPage(*uiDir); err != nil {
+			log.Fatalf("-ui-dir: %v", err)
+		}
+	}
 	log.Printf("infergate-chat: http://%s  gateway=%s  orchestrator=%s  history=%s", *listen, *gateway, *orchestrator, dir)
-	log.Fatal(http.ListenAndServe(*listen, newHandler(st, target, agent)))
+	log.Fatal(http.ListenAndServe(*listen, newHandler(st, target, agent, page)))
 }
