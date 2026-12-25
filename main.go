@@ -1,7 +1,8 @@
 // infergate-chat is a very small chat UI for an OpenAI-compatible gateway
 // such as infergate-lite. It serves one HTML page, reverse-proxies /v1/* to the
 // gateway (so the browser needs no CORS setup) and stores saved conversations
-// as one JSON file each in a history directory.
+// as one JSON file each in a history directory, with their generated images in
+// a directory beside it.
 //
 // Incognito chats are never sent to the history API: they live only in the
 // page's memory and vanish when the tab closes.
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -34,6 +36,9 @@ type message struct {
 	Role      string `json:"role"`
 	Content   string `json:"content"`
 	Reasoning string `json:"reasoning,omitempty"`
+	Image     string `json:"image,omitempty"`  // URL of a generated image
+	Prompt    string `json:"prompt,omitempty"` // full prompt the image was made from
+	Seed      *int64 `json:"seed,omitempty"`
 }
 
 type chat struct {
@@ -48,6 +53,36 @@ type chat struct {
 type store struct{ dir string }
 
 func (s store) path(id string) string { return filepath.Join(s.dir, id+".json") }
+
+func (s store) imageDir(id string) string { return filepath.Join(s.dir, id+".images") }
+
+// image serves and saves the PNGs generated in a chat.
+func (s store) image(w http.ResponseWriter, r *http.Request) {
+	id, name := r.PathValue("id"), r.PathValue("name")
+	if !idRe.MatchString(id) || !idRe.MatchString(strings.TrimSuffix(name, ".png")) || !strings.HasSuffix(name, ".png") {
+		http.Error(w, "bad id", http.StatusBadRequest)
+		return
+	}
+	file := filepath.Join(s.imageDir(id), name)
+	if r.Method == http.MethodGet {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeFile(w, r, file)
+		return
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
+	if err != nil || http.DetectContentType(b) != "image/png" {
+		http.Error(w, "want a PNG of at most 32 MiB", http.StatusBadRequest)
+		return
+	}
+	if err = os.MkdirAll(s.imageDir(id), 0o700); err == nil {
+		err = os.WriteFile(file, b, 0o600)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 func (s store) list() ([]chat, error) {
 	entries, err := os.ReadDir(s.dir)
@@ -157,11 +192,17 @@ func main() {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			if err := os.RemoveAll(st.imageDir(id)); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	})))
+	mux.Handle("GET /api/chats/{id}/images/{name}", noStore(http.HandlerFunc(st.image)))
+	mux.Handle("PUT /api/chats/{id}/images/{name}", noStore(http.HandlerFunc(st.image)))
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 

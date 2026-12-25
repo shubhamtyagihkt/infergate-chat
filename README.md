@@ -5,6 +5,15 @@ A very light chat UI for an OpenAI-compatible gateway such as
 binary (standard library only) serves a single HTML page.
 
 - Streams replies token by token; thinking models' `reasoning` is shown dimmed.
+- **Image models** (those `/v1/models` marks `"type": "image"`): your message is the
+  prompt and the reply is a picture, at the size picked in the header. Each prompt
+  **Stop** stops waiting, but the backend still finishes the image.
+- **Seed** (image models): leave on `auto`, or type one to reproduce a picture.
+  The seed and full prompt are shown under each image.
+- **Follow-ups** (image models): your message changes the last image's prompt and
+  reuses its seed, so the composition stays close. A chat model can rewrite the
+  prompt, or your text is just appended; **off** makes each message stand alone.
+  This regenerates the picture; it does not edit the pixels.
 - **Thinking** button turns model reasoning off (sends `reasoning_effort: "none"`)
   or back on; the **Temp** slider sets `temperature` (0–2), and **Reset** returns
   to the model's default. Both apply to the next message and are remembered by the browser.
@@ -31,8 +40,9 @@ One file per conversation, `0600` in a `0700` directory:
 ~/.infergate-chat/history/<id>.json      # change with -history DIR
 ```
 
-Delete a chat with the ✕ in the sidebar, or just remove the file. Incognito chats
-never create a file: the browser does not send them to the server's history API.
+Generated images are PNG files in `<id>.images/` beside the chat. Delete a chat
+with the ✕ in the sidebar, which removes both. Incognito chats never create a
+file: the browser does not send them to the server's history API.
 
 ## Privacy notes
 
@@ -45,4 +55,4 @@ never create a file: the browser does not send them to the server's history API.
 
 ## API (used by the page)
 
-`GET /api/chats` · `GET|PUT|DELETE /api/chats/{id}` (id: `[a-z0-9-]{1,64}`).
+`GET /api/chats` · `GET|PUT|DELETE /api/chats/{id}` (id: `[a-z0-9-]{1,64}`) · `GET|PUT /api/chats/{id}/images/{name}.png`.

@@ -7,6 +7,11 @@
 <style>
   :root { color-scheme: light dark; --b:#8884; --acc:#3b82f6; }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  .m img { display:block; max-width:100%; border-radius:8px; }
+  .m a { font-size:13px; }
+  .info { font-size:12px; opacity:.7; margin-top:4px; }
+  .info button { font-size:12px; padding:0 6px; margin-left:6px; }
   body { margin:0; height:100vh; display:flex; font:15px/1.5 system-ui,sans-serif; }
   aside { width:260px; border-right:1px solid var(--b); display:flex; flex-direction:column; }
   aside .top { padding:10px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid var(--b); }
@@ -49,6 +54,16 @@
 <main>
   <header>
     <select id="model"></select>
+    <select id="size" title="Image size" hidden>
+      <option>512x512</option><option>768x768</option><option>1024x1024</option>
+      <option>768x1024</option><option>1024x768</option>
+    </select>
+    <label class="temp imgopt" title="Same seed and prompt give the same picture">Seed
+      <input id="seed" type="number" min="0" step="1" placeholder="auto" style="width:9em">
+    </label>
+    <label class="temp imgopt" title="Treat your next message as a change to the last image in this chat">Follow-ups
+      <select id="follow"></select>
+    </label>
     <button id="think" type="button" title="Turn model thinking on or off"></button>
     <label class="temp">Temp
       <input id="temp" type="range" min="0" max="2" step="0.1">
@@ -76,9 +91,11 @@ const $ = id => document.getElementById(id);
 const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 24);
 // cur lives only in page memory. Incognito chats are never sent to /api/chats.
 let cur, ctl;
+let pending; // the chat whose reply is being generated
+const imageModels = new Set();
 // Generation settings. They are kept in localStorage and hold no chat content.
 // temperature null means "not sent": the model's own default applies.
-const opts = { think: true, temperature: null };
+const opts = { think: true, temperature: null, size: "512x512", follow: null };
 try { Object.assign(opts, JSON.parse(localStorage.getItem("opts"))); } catch {}
 
 function showOpts() {
@@ -102,7 +119,18 @@ function requestBody(model, messages) {
   return body;
 }
 
+// Image models take a prompt and a size; the chat-only controls are hidden.
+function showMode() {
+  const img = imageModels.has($("model").value);
+  for (const el of [$("think"), $("temp").parentElement, $("tempReset"), $("sys")]) el.hidden = img;
+  $("size").hidden = !img;
+  for (const el of document.querySelectorAll(".imgopt")) el.hidden = !img;
+  $("size").value = opts.size;
+  $("in").placeholder = (img ? "Describe an image" : "Message") + " (Enter to send, Shift+Enter for newline)";
+}
+
 function fresh(incognito) {
+  $("seed").value = "";
   cur = { id: newId(), title: "New chat", model: $("model").value, system: "", messages: [], incognito };
   render(); refreshList();
 }
@@ -115,9 +143,10 @@ async function refreshList() {
     const t = document.createElement("span"); t.textContent = c.title;
     const x = document.createElement("button"); x.textContent = "✕"; x.title = "Delete";
     x.onclick = async e => { e.stopPropagation(); await fetch("/api/chats/" + c.id, { method: "DELETE" });
+      if (pending?.id === c.id) { pending.deleted = true; ctl.abort(); }
       if (c.id === cur.id) fresh(false); else refreshList(); };
     d.onclick = async () => { cur = await (await fetch("/api/chats/" + c.id)).json(); cur.incognito = false;
-      if ([...$("model").options].some(o => o.value === cur.model)) $("model").value = cur.model; render(); refreshList(); };
+      if ([...$("model").options].some(o => o.value === cur.model)) $("model").value = cur.model; showMode(); render(); refreshList(); };
     d.append(t, x); return d;
   }));
 }
@@ -125,8 +154,21 @@ async function refreshList() {
 function bubble(m) {
   const d = document.createElement("div"); d.className = "m " + m.role;
   const r = document.createElement("div"); r.className = "reasoning"; r.hidden = !m.reasoning; r.textContent = m.reasoning || "";
-  const c = document.createElement("div"); c.textContent = m.content;
-  d.append(r, c); d._r = r; d._c = c; return d;
+  const c = document.createElement("div"); c.textContent = m.content || (m.pending ? "Generating image…" : "");
+  d.append(r, c);
+  if (m.image) {
+    const img = document.createElement("img"); img.src = m.image; img.alt = "generated image";
+    img.onload = () => { $("msgs").scrollTop = 1e9; };
+    const a = document.createElement("a"); a.href = m.image; a.download = "image.png"; a.textContent = "Download";
+    d.append(img, a);
+  }
+  if (m.seed != null) {
+    const info = document.createElement("div"); info.className = "info";
+    const use = document.createElement("button"); use.type = "button"; use.textContent = "Use seed";
+    use.onclick = () => { $("seed").value = m.seed; };
+    info.append("seed " + m.seed + " · " + m.prompt, use);
+    d.append(info);
+  } d._r = r; d._c = c; return d;
 }
 
 function showSystemState() {
@@ -143,31 +185,78 @@ function render() {
   $("msgs").scrollTop = 1e9;
 }
 
-async function save() {
-  if (cur.incognito) return;
-  const { id, title, model, system, messages } = cur;
+async function save(chat) {
+  if (chat.incognito || chat.deleted) return;
+  const { id, title, model, system, messages } = chat;
   await fetch("/api/chats/" + id, { method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ title, model, system, messages }) });
   refreshList();
 }
 
+// rewrite asks a chat model to merge a follow-up into the previous prompt.
+async function rewrite(model, previous, change, signal) {
+  const res = await fetch("/v1/chat/completions", { method: "POST", signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model, stream: false, temperature: 0.2, reasoning_effort: "none", messages: [
+      { role: "system", content: "You edit prompts for an image generator. Apply the requested change to the current prompt and reply with only the complete new prompt, one paragraph. Keep every detail the change does not affect. If something is to be removed, leave it out instead of writing 'no' or 'without'. If the request describes an unrelated new picture, reply with the request unchanged." },
+      { role: "user", content: "Current prompt: " + previous + "\nRequested change: " + change }] }) });
+  if (!res.ok) throw new Error(res.status + " " + await res.text());
+  // Some models put their reasoning in the reply, ending in </think>.
+  const text = (await res.json()).choices?.[0]?.message?.content?.split("</think>").pop().trim();
+  if (!text) throw new Error(model + " returned no prompt");
+  return text;
+}
+
+// generate fills reply with an image. Saved chats store it as a file; incognito
+// chats keep it as a data URL in page memory. A follow-up builds on the last
+// image in the chat and keeps its seed, unless a seed is typed in.
+async function generate(chat, text, reply, signal) {
+  const last = opts.follow === "off" ? null : chat.messages.findLast(m => m.image && m.prompt);
+  const typed = $("seed").value.trim();
+  const seed = typed !== "" ? Number(typed) : last?.seed ?? Math.floor(Math.random() * 2 ** 31);
+  if (!Number.isSafeInteger(seed) || seed < 0) throw new Error("the seed must be a whole number, 0 or more");
+  let prompt = text;
+  if (last) prompt = opts.follow === "append" ? last.prompt + ", " + text : await rewrite(opts.follow, last.prompt, text, signal);
+  const res = await fetch("/v1/images/generations", { method: "POST", signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: chat.model, size: opts.size, output_format: "png",
+      // sd-server reads the seed from this tag and removes it from the prompt.
+      prompt: prompt + " <sd_cpp_extra_args>" + JSON.stringify({ seed }) + "</sd_cpp_extra_args>" }) });
+  if (!res.ok) throw new Error(res.status + " " + await res.text());
+  const b64 = (await res.json()).data?.[0]?.b64_json;
+  if (!b64) throw new Error("the backend returned no image");
+  const data = "data:image/png;base64," + b64;
+  const done = image => Object.assign(reply, { image, prompt, seed });
+  if (chat.incognito) { done(data); return; }
+  if (chat.deleted) return;
+  const url = "/api/chats/" + chat.id + "/images/" + newId() + ".png";
+  const put = await fetch(url, { method: "PUT", body: await (await fetch(data)).blob() });
+  if (!put.ok) throw new Error("could not save the image: " + put.status);
+  done(url);
+}
+
 async function send(text) {
-  cur.model = $("model").value;
-  if (!cur.messages.length) cur.title = text.slice(0, 40);
-  cur.messages.push({ role: "user", content: text });
-  const reply = { role: "assistant", content: "", reasoning: "" };
-  cur.messages.push(reply);
+  // The user may open another chat while this one is still generating.
+  const chat = pending = cur;
+  chat.model = $("model").value;
+  const image = imageModels.has(chat.model);
+  if (!chat.messages.length) chat.title = text.slice(0, 40);
+  chat.messages.push({ role: "user", content: text });
+  const reply = { role: "assistant", content: "", reasoning: "", pending: image };
+  chat.messages.push(reply);
   render();
   const el = $("msgs").lastChild;
   $("send").hidden = true; $("stop").hidden = false;
   ctl = new AbortController();
   try {
+    if (image) { await generate(chat, text, reply, ctl.signal); return; }
     // The whole conversation so far is sent every time: that is the "memory".
-    const history = cur.messages.slice(0, -1).map(({ role, content }) => ({ role, content }));
-    if (cur.system?.trim()) history.unshift({ role: "system", content: cur.system });
+    const history = chat.messages.slice(0, -1).map(({ role, content, image }) =>
+      ({ role, content: content || (image ? "[generated an image]" : "") }));
+    if (chat.system?.trim()) history.unshift({ role: "system", content: chat.system });
     const res = await fetch("/v1/chat/completions", { method: "POST", signal: ctl.signal,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(requestBody(cur.model, history)) });
+      body: JSON.stringify(requestBody(chat.model, history)) });
     if (!res.ok) throw new Error(res.status + " " + await res.text());
     const rd = res.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
@@ -187,9 +276,11 @@ async function send(text) {
   } catch (e) {
     if (e.name !== "AbortError") { reply.content += (reply.content ? "\n\n" : "") + "⚠ " + e.message; el._c.textContent = reply.content; }
   } finally {
-    $("send").hidden = false; $("stop").hidden = true; ctl = null;
-    if (!reply.content && !reply.reasoning) cur.messages.pop(); // nothing came back: drop the empty bubble
-    await save();
+    $("send").hidden = false; $("stop").hidden = true; ctl = null; pending = null;
+    delete reply.pending;
+    if (!reply.content && !reply.reasoning && !reply.image) chat.messages.pop(); // nothing came back: drop the empty bubble
+    if (image && cur.id === chat.id && !chat.deleted) { cur = chat; render(); }
+    await save(chat);
   }
 }
 
@@ -198,10 +289,13 @@ $("in").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefa
 $("stop").onclick = () => ctl && ctl.abort();
 $("sysIn").oninput = e => { cur.system = e.target.value; showSystemState(); };
 // An empty chat is not saved yet; its prompt is stored with the first message.
-$("sysIn").onchange = () => { if (cur.messages.length) save(); };
+$("sysIn").onchange = () => { if (cur.messages.length) save(cur); };
 $("think").onclick = () => setOpts({ think: !opts.think });
 $("temp").oninput = e => setOpts({ temperature: Number(e.target.value) });
 $("tempReset").onclick = () => setOpts({ temperature: null });
+$("model").onchange = showMode;
+$("size").onchange = e => setOpts({ size: e.target.value });
+$("follow").onchange = e => setOpts({ follow: e.target.value });
 showOpts();
 $("new").onclick = () => fresh(false);
 $("newInc").onclick = () => fresh(true);
@@ -209,6 +303,14 @@ $("newInc").onclick = () => fresh(true);
 (async () => {
   const ms = await (await fetch("/v1/models")).json();
   $("model").replaceChildren(...ms.data.map(m => new Option(m.id, m.id)));
+  for (const m of ms.data) if (m.type === "image") imageModels.add(m.id);
+  const chatModels = ms.data.map(m => m.id).filter(id => !imageModels.has(id));
+  $("follow").replaceChildren(new Option("off", "off"), new Option("append text", "append"),
+    ...chatModels.map(id => new Option("rewrite: " + id, id)));
+  // Keep the saved choice if it still exists.
+  if (![...$("follow").options].some(o => o.value === opts.follow)) opts.follow = chatModels.includes("qwen3.5") ? "qwen3.5" : "append";
+  $("follow").value = opts.follow;
+  showMode();
   fresh(false);
 })();
 </script>
