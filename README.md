@@ -30,7 +30,13 @@ make build
 ./bin/infergate-chat -gateway http://localhost:8080     # then open http://127.0.0.1:3000
 ```
 
-Flags: `-listen` (default `127.0.0.1:3000`), `-gateway`, `-history`.
+Flags: `-listen` (default `127.0.0.1:3000`), `-gateway`, `-orchestrator` (default
+`http://localhost:8090`), `-history`.
+
+`/v1/agent/*` is proxied, unbuffered, to
+[infergate-orchestrator](https://github.com/shubhamtyagihkt/infergate-orchestrator),
+which runs the tools; the rest of `/v1/*` goes to the gateway. If the orchestrator
+is down the reply is `502` with `error.code` `orchestrator_unavailable`.
 
 ## Where history is stored
 
@@ -46,7 +52,7 @@ file: the browser does not send them to the server's history API.
 
 ## Privacy notes
 
-- `/v1/*` (proxied to the gateway) and `/api/*` responses carry `Cache-Control: no-store`,
+- `/v1/*` (proxied) and `/api/*` responses carry `Cache-Control: no-store`,
   so the browser's HTTP cache does not keep chat content.
 - The gateway (infergate-lite) logs metadata only, never prompt or response text.
 - Closing an incognito tab discards the conversation. Chat text can still pass

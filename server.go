@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"strings"
@@ -16,13 +15,12 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-// newHandler serves the page, the history API and the /v1 proxy to gateway.
-func newHandler(st store, gateway *url.URL) http.Handler {
-	rp := httputil.NewSingleHostReverseProxy(gateway)
-	rp.FlushInterval = -1 // stream SSE chunks as they arrive
-
+// newHandler serves the page and the history API, and proxies /v1/agent/ to
+// orchestrator and the rest of /v1/ to gateway.
+func newHandler(st store, gateway, orchestrator *url.URL) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", noStore(rp))
+	mux.Handle("/v1/", noStore(newProxy(gateway)))
+	mux.Handle("/v1/agent/", noStore(newAgentProxy(orchestrator)))
 	mux.Handle("/api/chats", noStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
